@@ -71,6 +71,7 @@ export const storageService = {
                 address: o.address
               }));
             }
+            return [];
           }
         } catch (err) {
           console.warn('Fallback a localStorage para organizaciones:', err);
@@ -394,6 +395,7 @@ export const storageService = {
                 organizationId: a.organization_id
               }));
             }
+            return [];
           }
         } catch (err) {
           console.warn('Fallback a localStorage para compromisos:', err);
@@ -483,6 +485,7 @@ export const storageService = {
                 organizationId: att.organization_id
               }));
             }
+            return [];
           }
         } catch (err) {
           console.warn('Fallback a localStorage para asistentes:', err);
@@ -559,6 +562,7 @@ export const storageService = {
                 organizationId: d.organization_id
               }));
             }
+            return [];
           }
         } catch (err) {
           console.warn('Fallback a localStorage para directorios:', err);

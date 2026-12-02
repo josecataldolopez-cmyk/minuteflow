@@ -40,8 +40,9 @@ import {
 const CURRENT_DATA_VERSION = 'v2_multitenant_redq_2026';
 
 export default function App() {
-  // Verificación y migración segura de datos sin destruir actas creadas por el usuario
+  // Verificación y migración segura: solo precargar demo si no hay Supabase configurado
   useEffect(() => {
+    if (isSupabaseConfigured()) return;
     const savedVersion = localStorage.getItem('minuteflow_version');
     if (savedVersion !== CURRENT_DATA_VERSION) {
       localStorage.setItem('minuteflow_version', CURRENT_DATA_VERSION);
@@ -103,13 +104,15 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashCheck);
   }, []);
 
-  // Organizations (Tenants) State
+  // Organizations (Tenants) State — vacío por defecto cuando Supabase está activo
   const [organizations, setOrganizations] = useState<Organization[]>(() => {
+    if (isSupabaseConfigured()) return [];
     const saved = localStorage.getItem('minuteflow_organizations');
     return saved ? JSON.parse(saved) : INITIAL_ORGANIZATIONS;
   });
 
   const [currentOrgId, setCurrentOrgId] = useState<string>(() => {
+    if (isSupabaseConfigured()) return '';
     return localStorage.getItem('minuteflow_current_org_id') || 'org-redq';
   });
 
@@ -314,8 +317,20 @@ export default function App() {
     );
   }, [organizations, currentOrgId]);
 
-  // User Profile State with local storage
+  // User Profile State (sin datos demo si Supabase está configurado)
   const [userProfile, setUserProfile] = useState<UserProfile>(() => {
+    if (isSupabaseConfigured()) {
+      return {
+        id: '',
+        name: 'Invitado',
+        email: '',
+        role: 'Lector',
+        systemRole: 'reader',
+        avatarUrl: '',
+        organizationId: '',
+        organizationName: 'PactaCloud',
+      };
+    }
     const saved = localStorage.getItem('minuteflow_user_profile');
     if (saved) {
       try {
@@ -334,8 +349,9 @@ export default function App() {
     return INITIAL_USER_PROFILE;
   });
 
-  // Core Data with Local Storage fallback
+  // Core Data (vacío por defecto cuando Supabase está activo; solo demo si entra en Modo Demo)
   const [minutes, setMinutes] = useState<MeetingMinute[]>(() => {
+    if (isSupabaseConfigured()) return [];
     const saved = localStorage.getItem('minuteflow_minutes');
     if (saved) {
       try {
@@ -348,6 +364,7 @@ export default function App() {
   });
 
   const [actionItems, setActionItems] = useState<ActionItem[]>(() => {
+    if (isSupabaseConfigured()) return [];
     const saved = localStorage.getItem('minuteflow_action_items');
     if (saved) {
       try {
@@ -360,6 +377,7 @@ export default function App() {
   });
 
   const [allAttendees, setAllAttendees] = useState<Attendee[]>(() => {
+    if (isSupabaseConfigured()) return [];
     const saved = localStorage.getItem('minuteflow_attendees');
     if (saved) {
       try {
@@ -371,9 +389,10 @@ export default function App() {
     return INITIAL_ATTENDEES;
   });
 
-  const [schedule, setSchedule] = useState(INITIAL_SCHEDULE);
+  const [schedule, setSchedule] = useState(() => (isSupabaseConfigured() ? [] : INITIAL_SCHEDULE));
 
   const [directories, setDirectories] = useState<DirectoryItem[]>(() => {
+    if (isSupabaseConfigured()) return [];
     const saved = localStorage.getItem('minuteflow_directories');
     if (saved) {
       try {
