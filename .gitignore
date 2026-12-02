@@ -2,6 +2,8 @@ node_modules/
 build/
 dist/
 dist-extension/
+*.crx
+*.pem
 coverage/
 .DS_Store
 *.log

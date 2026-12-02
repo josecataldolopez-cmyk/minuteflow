@@ -133,6 +133,11 @@ export default function App() {
       return;
     }
 
+    // Timeout de seguridad para no quedar bloqueado si Supabase está pausado o sin red
+    const authTimeout = setTimeout(() => {
+      setIsAuthChecking(false);
+    }, 4000);
+
     // Check initial session
     supabase.auth
       .getSession()
@@ -143,7 +148,11 @@ export default function App() {
           handleFetchUserProfileFromAuth(session.user.id, session.user.email || '');
         }
       })
+      .catch(() => {
+        // Fallback seguro ante error de red o proyecto pausado
+      })
       .finally(() => {
+        clearTimeout(authTimeout);
         setIsAuthChecking(false);
       });
 
