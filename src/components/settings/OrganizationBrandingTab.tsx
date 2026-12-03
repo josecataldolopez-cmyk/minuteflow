@@ -138,7 +138,7 @@ export const OrganizationBrandingTab: React.FC<OrganizationBrandingTabProps> = (
           </div>
         </div>
 
-        {isAdmin && (
+        {Boolean(currentOrganization?.id) && (
           <button
             type="button"
             onClick={() => setIsEditing(!isEditing)}
