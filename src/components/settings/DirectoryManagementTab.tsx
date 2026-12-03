@@ -26,6 +26,7 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newPhone, setNewPhone] = useState('');
   const [newAvatar, setNewAvatar] = useState(AVATAR_PRESETS[0]);
 
   // Edit / Delete states
@@ -48,6 +49,7 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
       name: newName.trim(),
       role: newRole.trim() || 'Miembro',
       email: newEmail.trim() || '',
+      phone: newPhone.trim() || undefined,
       avatarUrl: newAvatar,
       isCustom: true
     };
@@ -56,6 +58,7 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
     setNewName('');
     setNewRole('');
     setNewEmail('');
+    setNewPhone('');
     setIsAdding(false);
     onShowToast(`"${contact.name}" agregado al directorio de ${orgName}`);
   };
@@ -107,7 +110,7 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
       {isAdding && (
         <form onSubmit={handleAddSubmit} className="p-4 rounded-2xl bg-slate-50 border border-indigo-100 space-y-3">
           <h4 className="text-xs font-bold text-slate-800">Nuevo Integrante del Establecimiento:</h4>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="text"
               value={newName}
@@ -128,6 +131,13 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
               placeholder="correo@institucion.cl"
+              className="text-xs px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            <input
+              type="tel"
+              value={newPhone}
+              onChange={(e) => setNewPhone(e.target.value)}
+              placeholder="Teléfono / WhatsApp (+56 9 ...)"
               className="text-xs px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
           </div>
@@ -231,6 +241,16 @@ export const DirectoryManagementTab: React.FC<DirectoryManagementTabProps> = ({
                   type="email"
                   value={editingContact.email || ''}
                   onChange={(e) => setEditingContact({ ...editingContact, email: e.target.value })}
+                  className="w-full text-xs px-3 py-2 rounded-xl border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 block mb-1">Teléfono / WhatsApp</label>
+                <input
+                  type="tel"
+                  value={editingContact.phone || ''}
+                  onChange={(e) => setEditingContact({ ...editingContact, phone: e.target.value })}
+                  placeholder="+56 9 8765 4321"
                   className="w-full text-xs px-3 py-2 rounded-xl border border-slate-200"
                 />
               </div>

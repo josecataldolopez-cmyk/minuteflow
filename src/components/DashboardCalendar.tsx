@@ -1,6 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { ActionItem, ScheduleItem, MeetingMinute, Attendee } from '../types';
-import { openGoogleCalendarEvent } from '../services/calendarService';
+import {
+  downloadTaskIcsFile,
+  openGoogleCalendarEvent,
+  openTaskGoogleCalendarEvent
+} from '../services/calendarService';
+import { buildWhatsAppUrl } from '../services/notificationService';
+import { resolveAttendee } from '../services/storageService';
 
 interface DashboardCalendarProps {
   actionItems: ActionItem[];
@@ -740,6 +746,39 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({
                             className="w-6 h-6 rounded-full object-cover border border-slate-200"
                           />
                         )}
+
+                        <button
+                          type="button"
+                          aria-label={`Avisar por WhatsApp sobre ${action.text}`}
+                          title="Avisar por WhatsApp"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const resolved = resolveAttendee(action.assignedTo, allAttendees);
+                            const waUrl = buildWhatsAppUrl({
+                              phone: resolved?.phone,
+                              message: `📋 Recordatorio compromiso: ${action.text}${
+                                action.dueDate ? ` (Vence: ${action.dueDate})` : ''
+                              }`,
+                            });
+                            window.open(waUrl, '_blank', 'noopener,noreferrer');
+                          }}
+                          className="text-[10px] font-bold px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 cursor-pointer"
+                        >
+                          WhatsApp
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={`Descargar archivo .ics de ${action.text}`}
+                          title="Descargar archivo .ics"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            downloadTaskIcsFile(action);
+                          }}
+                          className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+                        >
+                          .ics
+                        </button>
                       </div>
                     </div>
                   );
@@ -946,12 +985,51 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-between pl-6 text-[10px]">
+                        <div className="flex items-center justify-between pl-6 text-[10px] gap-1.5 flex-wrap">
                           <span
                             className={`px-1.5 py-0.5 rounded font-bold border ${priorityInfo.bg}`}
                           >
                             {priorityInfo.label}
                           </span>
+
+                          <div className="flex items-center gap-1 ml-auto">
+                            <button
+                              type="button"
+                              aria-label={`WhatsApp ${action.text}`}
+                              title="Avisar por WhatsApp"
+                              onClick={() => {
+                                const resolved = resolveAttendee(action.assignedTo, allAttendees);
+                                const waUrl = buildWhatsAppUrl({
+                                  phone: resolved?.phone,
+                                  message: `📋 Recordatorio compromiso: ${action.text}${
+                                    action.dueDate ? ` (Vence: ${action.dueDate})` : ''
+                                  }`,
+                                });
+                                window.open(waUrl, '_blank', 'noopener,noreferrer');
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold cursor-pointer"
+                            >
+                              WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Google Calendar ${action.text}`}
+                              title="Agendar en Google Calendar"
+                              onClick={() => openTaskGoogleCalendarEvent(action)}
+                              className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold cursor-pointer"
+                            >
+                              Calendar
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Descargar .ics ${action.text}`}
+                              title="Descargar archivo .ics"
+                              onClick={() => downloadTaskIcsFile(action)}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold cursor-pointer"
+                            >
+                              .ics
+                            </button>
+                          </div>
 
                           {action.assignedTo && (
                             <div className="flex items-center gap-1 text-slate-600 bg-slate-50 px-2 py-0.5 rounded-full border border-slate-200/60">

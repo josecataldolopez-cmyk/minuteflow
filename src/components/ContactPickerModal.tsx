@@ -30,6 +30,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newPhone, setNewPhone] = useState('');
   const [selectedAvatar, setSelectedAvatar] = useState(AVATAR_PRESETS[0]);
   const [customAvatarUrl, setCustomAvatarUrl] = useState('');
   const [formError, setFormError] = useState('');
@@ -39,6 +40,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
   const [editAvatar, setEditAvatar] = useState('');
   const [editCustomAvatarUrl, setEditCustomAvatarUrl] = useState('');
   const [editError, setEditError] = useState('');
@@ -73,6 +75,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
       name: newName.trim(),
       role: newRole.trim() || 'Asistente / Invitado',
       email,
+      phone: newPhone.trim() || undefined,
       avatarUrl: avatar
     };
 
@@ -84,6 +87,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
     setNewName('');
     setNewRole('');
     setNewEmail('');
+    setNewPhone('');
     setCustomAvatarUrl('');
     setFormError('');
     setActiveTab('directory');
@@ -94,6 +98,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
     setEditName(contact.name);
     setEditRole(contact.role || '');
     setEditEmail(contact.email || '');
+    setEditPhone(contact.phone || '');
     setEditAvatar(contact.avatarUrl || AVATAR_PRESETS[0]);
     setEditCustomAvatarUrl(
       AVATAR_PRESETS.includes(contact.avatarUrl || '') ? '' : contact.avatarUrl || ''
@@ -117,6 +122,7 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
       name: editName.trim(),
       role: editRole.trim() || 'Asistente / Invitado',
       email: editEmail.trim() || `${editName.toLowerCase().replace(/\s+/g, '.')}@empresa.com`,
+      phone: editPhone.trim() || undefined,
       avatarUrl: updatedAvatar
     };
 
@@ -419,6 +425,19 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Teléfono / WhatsApp
+                </label>
+                <input
+                  type="tel"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  placeholder="+56 9 8765 4321"
+                  className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 transition-all"
+                />
+              </div>
+
               {/* Avatar Selector */}
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1.5">
@@ -533,6 +552,19 @@ export const ContactPickerModal: React.FC<ContactPickerModalProps> = ({
                     className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 transition-all"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Teléfono / WhatsApp
+                </label>
+                <input
+                  type="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+56 9 8765 4321"
+                  className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 transition-all"
+                />
               </div>
 
               {/* Avatar Selector */}

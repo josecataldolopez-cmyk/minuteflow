@@ -1,5 +1,17 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { MeetingMinute, ViewMode, UserProfile, Organization, UserRole } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import {
+  ActionItem,
+  AlertCategory,
+  AppAlert,
+  Attendee,
+  MeetingMinute,
+  Organization,
+  ScheduleItem,
+  UserProfile,
+  UserRole,
+  ViewMode,
+} from '../types';
+import { classifyAlerts, formatAlertRelativeTime } from '../services/alertService';
 
 interface TopAppBarProps {
   searchQuery: string;
@@ -16,6 +28,16 @@ interface TopAppBarProps {
   isAuthenticated?: boolean;
   onOpenAuthModal?: () => void;
   onSignOut?: () => void;
+  alerts?: AppAlert[];
+  readAlertIds?: Set<string>;
+  onSelectAlert?: (alert: AppAlert) => void;
+  onMarkAlertRead?: (alertId: string) => void;
+  onMarkAllAlertsRead?: () => void;
+  onDismissAlert?: (alertId: string) => void;
+  actionItems?: ActionItem[];
+  schedule?: ScheduleItem[];
+  allAttendees?: Attendee[];
+  now?: Date;
 }
 
 export const TopAppBar: React.FC<TopAppBarProps> = ({
@@ -32,17 +54,25 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
   onChangeUserRole,
   isAuthenticated = false,
   onOpenAuthModal,
-  onSignOut
+  onSignOut,
+  alerts,
+  readAlertIds,
+  onSelectAlert,
+  onMarkAlertRead,
+  onMarkAllAlertsRead,
+  onDismissAlert,
+  actionItems,
+  schedule,
+  allAttendees,
+  now
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showOrgSelector, setShowOrgSelector] = useState(false);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
-  const [notifications] = useState([
-    { id: 1, text: 'Elena Vance aprobó "Comité de Auditoría, Seguridad y Gobernanza Cloud"', time: 'Hace 10m', unread: true },
-    { id: 2, text: 'Seguridad Multi-Tenant RLS activa y validada', time: 'Hace 30m', unread: true },
-    { id: 3, text: 'Sincronización de Google Drive verificada para este establecimiento', time: 'Hace 1h', unread: false }
-  ]);
+  const [internalReadIds, setInternalReadIds] = useState<Set<string>>(() => new Set());
+  const [internalDismissedIds, setInternalDismissedIds] = useState<Set<string>>(() => new Set());
+  const [alertFilter, setAlertFilter] = useState<'all' | AlertCategory>('all');
 
   const searchRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -77,7 +107,89 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
       )
     : [];
 
-  const unreadCount = notifications.filter((n) => n.unread).length;
+  const resolvedAlerts = useMemo<AppAlert[]>(() => {
+    const base =
+      alerts !== undefined
+        ? alerts
+        : actionItems !== undefined || schedule !== undefined
+          ? classifyAlerts({
+              actionItems: actionItems ?? [],
+              minutes,
+              schedule: schedule ?? [],
+              allAttendees,
+              now,
+            })
+          : [];
+    if (onDismissAlert) return base;
+    return base.filter((a) => !internalDismissedIds.has(a.id));
+  }, [alerts, actionItems, minutes, schedule, allAttendees, now, onDismissAlert, internalDismissedIds]);
+
+  const effectiveReadIds = readAlertIds ?? internalReadIds;
+  const unreadAlerts = resolvedAlerts.filter((a) => !effectiveReadIds.has(a.id));
+  const unreadCount = unreadAlerts.length;
+  const hasCriticalUnread = unreadAlerts.some((a) => a.severity === 'critical');
+  const hasWarningUnread = unreadAlerts.some((a) => a.severity === 'warning');
+
+  const filteredAlerts = useMemo(
+    () =>
+      alertFilter === 'all'
+        ? resolvedAlerts
+        : resolvedAlerts.filter((a) => a.category === alertFilter),
+    [resolvedAlerts, alertFilter]
+  );
+
+  const handleMarkRead = (alertId: string) => {
+    if (onMarkAlertRead) {
+      onMarkAlertRead(alertId);
+    } else {
+      setInternalReadIds((prev) => {
+        const next = new Set(prev);
+        next.add(alertId);
+        return next;
+      });
+    }
+  };
+
+  const handleMarkAllRead = () => {
+    if (onMarkAllAlertsRead) {
+      onMarkAllAlertsRead();
+    } else {
+      setInternalReadIds((prev) => {
+        const next = new Set(prev);
+        for (const a of resolvedAlerts) next.add(a.id);
+        return next;
+      });
+    }
+  };
+
+  const handleDismiss = (alertId: string) => {
+    if (onDismissAlert) {
+      onDismissAlert(alertId);
+    } else {
+      setInternalDismissedIds((prev) => {
+        const next = new Set(prev);
+        next.add(alertId);
+        return next;
+      });
+    }
+  };
+
+  const handleAlertClick = (alert: AppAlert) => {
+    handleMarkRead(alert.id);
+    setShowNotifications(false);
+    if (onSelectAlert) {
+      onSelectAlert(alert);
+      return;
+    }
+    const minuteId = alert.sourceMinuteId || (alert.targetType === 'minute' ? alert.targetId : '');
+    const foundMinute = minuteId ? minutes.find((m) => m.id === minuteId) : undefined;
+    if (foundMinute) {
+      onSelectMinute(foundMinute);
+    } else {
+      onNavigate('dashboard');
+    }
+  };
+
   const activeOrg = currentOrganization || organizations[0];
   const userSystemRole = userProfile.systemRole || 'admin';
 
@@ -115,7 +227,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
                   className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs overflow-hidden"
                   style={{ backgroundColor: activeOrg.primaryColor || '#4f46e5' }}
                 >
-                  {activeOrg.logoUrl ? (
+                  {activeOrg.logoUrl?.trim() ? (
                     <img src={activeOrg.logoUrl} alt={activeOrg.name} className="w-full h-full object-cover" />
                   ) : (
                     <span className="material-symbols-outlined text-[17px]">domain</span>
@@ -145,7 +257,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
                   className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs overflow-hidden"
                   style={{ backgroundColor: activeOrg.primaryColor || '#4f46e5' }}
                 >
-                  {activeOrg.logoUrl ? (
+                  {activeOrg.logoUrl?.trim() ? (
                     <img src={activeOrg.logoUrl} alt={activeOrg.name} className="w-full h-full object-cover" />
                   ) : (
                     <span className="material-symbols-outlined text-[17px]">domain</span>
@@ -202,7 +314,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
                             className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden text-white"
                             style={{ backgroundColor: isSelected ? (org.primaryColor || '#4f46e5') : '#64748b' }}
                           >
-                            {org.logoUrl ? (
+                            {org.logoUrl?.trim() ? (
                               <img src={org.logoUrl} alt={org.name} className="w-full h-full object-cover" />
                             ) : (
                               <span className="material-symbols-outlined text-[18px]">domain</span>
@@ -355,33 +467,165 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
         {/* Notifications */}
         <div ref={notifRef} className="relative">
           <button
+            type="button"
             onClick={() => setShowNotifications(!showNotifications)}
             id="btn-notifications"
-            title="Notificaciones y Seguridad"
-            aria-label="Ver notificaciones del sistema"
+            title="Alertas en Tiempo Real"
+            aria-label={unreadCount > 0 ? `Ver notificaciones (${unreadCount} sin leer)` : 'Ver notificaciones'}
             className="text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors p-2 rounded-xl active:scale-95 relative cursor-pointer focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <span className="material-symbols-outlined text-[20px]" aria-hidden="true">notifications</span>
             {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-emerald-500 rounded-full ring-2 ring-white" />
+              <span
+                data-testid="notifications-badge"
+                className={`absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white rounded-full ring-2 ring-white flex items-center justify-center ${
+                  hasCriticalUnread ? 'bg-rose-600' : hasWarningUnread ? 'bg-amber-500' : 'bg-indigo-600'
+                }`}
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
             )}
           </button>
 
           {showNotifications && (
-            <div className="absolute right-0 top-full mt-2 w-80 bg-white rounded-2xl shadow-2xl border border-slate-100 p-3 z-50 animate-in fade-in">
-              <div className="flex justify-between items-center pb-2 border-b border-slate-100 mb-2">
-                <span className="text-xs font-bold text-slate-900">Notificaciones del Sistema</span>
-                <span className="text-[10px] text-indigo-600 font-bold bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
-                  Estado Activo
-                </span>
+            <div className="absolute right-0 top-full mt-2 w-96 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-100 p-3 z-50 animate-in fade-in space-y-2.5">
+              <div className="flex justify-between items-center pb-2 border-b border-slate-100 gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-900">Alertas en Tiempo Real</span>
+                  <span className="text-[10px] text-indigo-700 font-bold bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
+                    {unreadCount} sin leer
+                  </span>
+                </div>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllRead}
+                    className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer shrink-0"
+                  >
+                    Marcar todas como leídas
+                  </button>
+                )}
               </div>
-              <div className="space-y-2">
-                {notifications.map((n) => (
-                  <div key={n.id} className="p-2.5 rounded-xl bg-slate-50 text-xs text-slate-700 flex flex-col gap-0.5 border border-slate-100">
-                    <p className="font-semibold text-slate-800">{n.text}</p>
-                    <span className="text-[10px] text-slate-400">{n.time}</span>
-                  </div>
+
+              <div className="flex items-center gap-1 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: 'Todas' },
+                    { id: 'overdue', label: 'Vencidas' },
+                    { id: 'due_soon_48h', label: '48h' },
+                    { id: 'upcoming_session', label: 'Sesiones' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAlertFilter(tab.id)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                      alertFilter === tab.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
                 ))}
+              </div>
+
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                {filteredAlerts.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-100">
+                    Sin alertas pendientes — Todo está al día
+                  </div>
+                ) : (
+                  filteredAlerts.map((alert) => {
+                    const isRead = effectiveReadIds.has(alert.id);
+                    const severityStyle =
+                      alert.severity === 'critical'
+                        ? 'border-rose-200 bg-rose-50/60'
+                        : alert.severity === 'warning'
+                          ? 'border-amber-200 bg-amber-50/60'
+                          : 'border-indigo-200 bg-indigo-50/50';
+                    const iconName =
+                      alert.severity === 'critical'
+                        ? 'error'
+                        : alert.severity === 'warning'
+                          ? 'schedule'
+                          : 'event';
+                    const iconColor =
+                      alert.severity === 'critical'
+                        ? 'text-rose-600'
+                        : alert.severity === 'warning'
+                          ? 'text-amber-600'
+                          : 'text-indigo-600';
+                    const categoryLabel =
+                      alert.category === 'overdue'
+                        ? 'Vencida'
+                        : alert.category === 'due_soon_48h'
+                          ? 'Por vencer (48h)'
+                          : 'Próxima sesión';
+
+                    return (
+                      <div
+                        key={alert.id}
+                        className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 transition-opacity ${severityStyle} ${
+                          isRead ? 'opacity-70' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleAlertClick(alert)}
+                          className="flex items-start gap-2 text-left flex-1 min-w-0 cursor-pointer"
+                        >
+                          <span className={`material-symbols-outlined text-[18px] mt-0.5 shrink-0 ${iconColor}`} aria-hidden="true">
+                            {iconName}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-[9px] font-bold uppercase tracking-wide ${iconColor}`}>
+                                {categoryLabel}
+                              </span>
+                              {!isRead && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 shrink-0" aria-label="No leída" />
+                              )}
+                            </div>
+                            <p className="font-semibold text-slate-900 truncate">{alert.title}</p>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5 flex-wrap">
+                              <span>{formatAlertRelativeTime(alert.dueAt, alert.category, now)}</span>
+                              {alert.subtitle && (
+                                <>
+                                  <span>•</span>
+                                  <span className="truncate">{alert.subtitle}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {!isRead && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkRead(alert.id)}
+                              title="Marcar como leída"
+                              aria-label={`Marcar alerta ${alert.title} como leída`}
+                              className="p-1 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-white cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">done</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDismiss(alert.id)}
+                            title="Descartar alerta"
+                            aria-label={`Descartar alerta ${alert.title}`}
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}
@@ -420,11 +664,17 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
             aria-label="Abrir menú de usuario"
             className="flex items-center gap-2 p-1 rounded-full hover:ring-2 hover:ring-indigo-100 transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-indigo-500 relative"
           >
-            <img
-              src={userProfile.avatarUrl}
-              alt={userProfile.name}
-              className="w-8 h-8 rounded-full object-cover border border-slate-200"
-            />
+            {userProfile.avatarUrl?.trim() ? (
+              <img
+                src={userProfile.avatarUrl}
+                alt={userProfile.name}
+                className="w-8 h-8 rounded-full object-cover border border-slate-200"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center border border-indigo-200">
+                {userProfile.name?.trim()?.charAt(0).toUpperCase() || 'U'}
+              </div>
+            )}
             {isAuthenticated && (
               <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-white" title="Sesión Segura Activa"></span>
             )}
@@ -444,7 +694,9 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${roleLabels[userSystemRole]?.badge}`}>
                     {roleLabels[userSystemRole]?.label}
                   </span>
-                  <span className="text-[10px] text-slate-400 truncate">{activeOrg.name}</span>
+                  <span className="text-[10px] text-slate-400 truncate">
+                    {activeOrg?.name || userProfile.organizationName || 'PactaCloud'}
+                  </span>
                 </div>
               </div>
 

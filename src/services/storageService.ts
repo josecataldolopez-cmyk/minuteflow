@@ -24,6 +24,166 @@ export interface StorageMutationResult {
   error?: string;
 }
 
+export interface OrgAlertChangeEvent {
+  table: 'minutes' | 'action_items';
+  eventType: string;
+}
+
+const normText = (v?: string): string => (v || '').trim().toLowerCase();
+
+/**
+ * Resuelve un responsable o asistente contra el directorio institucional
+ * para recuperar email, phone, rol y avatarUrl cuando una tarea solo guarda nombre.
+ */
+export function resolveAttendee(
+  assignee?: Attendee,
+  allAttendees?: Attendee[]
+): Attendee | undefined {
+  if (!assignee) return undefined;
+  const cleanName = (assignee.name || '').trim();
+  if (normText(cleanName) === 'sin asignar') return undefined;
+  if (!assignee.id && !assignee.email?.trim() && !cleanName) return undefined;
+  if (!allAttendees || allAttendees.length === 0) return assignee;
+
+  const matchById = assignee.id
+    ? allAttendees.find((a) => a.id === assignee.id)
+    : undefined;
+  const cleanEmail = normText(assignee.email);
+  const matchByEmail =
+    !matchById && cleanEmail
+      ? allAttendees.find((a) => normText(a.email) !== '' && normText(a.email) === cleanEmail)
+      : undefined;
+  const cleanNormName = normText(cleanName);
+  const matchByName =
+    !matchById && !matchByEmail && cleanNormName
+      ? allAttendees.find((a) => normText(a.name) === cleanNormName)
+      : undefined;
+
+  const match = matchById || matchByEmail || matchByName;
+  if (!match) return assignee;
+
+  const hasCanonicalId = Boolean(assignee.id && allAttendees.some((a) => a.id === assignee.id));
+  return {
+    ...match,
+    ...assignee,
+    id: hasCanonicalId ? assignee.id : match.id,
+    name: cleanName || match.name,
+    role: assignee.role?.trim() || match.role,
+    email: assignee.email?.trim() || match.email || '',
+    phone: assignee.phone?.trim() || match.phone,
+    avatarUrl: assignee.avatarUrl || match.avatarUrl || '',
+    organizationId: assignee.organizationId || match.organizationId,
+  };
+}
+
+function readLocalAttendees(orgId: string): Attendee[] {
+  if (typeof localStorage === 'undefined') return [];
+  const saved = localStorage.getItem('minuteflow_attendees');
+  const all: Attendee[] = safeJsonParse<Attendee[]>(saved, INITIAL_ATTENDEES);
+  return all.filter((a) => (a.organizationId || 'org-redq') === orgId);
+}
+
+function mapAttendeeRow(att: {
+  id: string;
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  role?: string | null;
+  avatar_url?: string | null;
+  organization_id?: string | null;
+}): Attendee {
+  return {
+    id: att.id,
+    name: att.name,
+    email: att.email || '',
+    phone: att.phone || undefined,
+    role: att.role || 'Miembro',
+    avatarUrl: att.avatar_url || '',
+    organizationId: att.organization_id || undefined,
+  };
+}
+
+async function fetchSupabaseAttendeesSafe(
+  supabase: NonNullable<ReturnType<typeof getSupabase>>,
+  orgId: string
+): Promise<Attendee[]> {
+  try {
+    const { data, error } = await supabase
+      .from('attendees')
+      .select('*')
+      .eq('organization_id', orgId);
+    if (error || !Array.isArray(data)) return [];
+    return data.map(mapAttendeeRow);
+  } catch {
+    return [];
+  }
+}
+
+function isMissingPhoneColumnError(err?: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === 'PGRST204' || err.code === '42703') return true;
+  const msg = err.message || '';
+  return /column.*phone|phone.*schema cache|phone.*does not exist/i.test(msg);
+}
+
+export function subscribeToOrgAlerts(
+  orgId: string,
+  onChange: (event: OrgAlertChangeEvent) => void
+): () => void {
+  const cleanOrgId = orgId?.trim();
+  if (!cleanOrgId || !isSupabaseConfigured()) {
+    return () => {};
+  }
+  const supabase = getSupabase();
+  if (!supabase || typeof supabase.channel !== 'function') {
+    return () => {};
+  }
+
+  const channel = supabase
+    .channel(`org-alerts-${cleanOrgId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'minutes',
+        filter: `organization_id=eq.${cleanOrgId}`,
+      },
+      (payload: { eventType?: string }) => {
+        onChange({ table: 'minutes', eventType: payload.eventType || 'UNKNOWN' });
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'action_items',
+        filter: `organization_id=eq.${cleanOrgId}`,
+      },
+      (payload: { eventType?: string }) => {
+        onChange({ table: 'action_items', eventType: payload.eventType || 'UNKNOWN' });
+      }
+    )
+    .subscribe((status: string) => {
+      if (status === 'CHANNEL_ERROR') {
+        console.warn(`PactaCloud: Error en suscripción Realtime para ${cleanOrgId}; usando estado local.`);
+      }
+    });
+
+  return () => {
+    try {
+      if (typeof supabase.removeChannel === 'function') {
+        void supabase.removeChannel(channel);
+      } else if (typeof channel?.unsubscribe === 'function') {
+        void channel.unsubscribe();
+      }
+    } catch {
+      // Ignorar errores de cierre en modo offline o teardown
+    }
+  };
+}
+
 async function execSupabaseWrite(
   label: string,
   operation: () => PromiseLike<{ error: { message: string } | null }>
@@ -182,20 +342,24 @@ export const storageService = {
   },
 
   // ================= ACTAS (MINUTES) =================
-  async getMinutes(orgId: string): Promise<MeetingMinute[]> {
+  async getMinutes(orgId: string, knownAttendees?: Attendee[]): Promise<MeetingMinute[]> {
     if (isSupabaseConfigured()) {
       const supabase = getSupabase();
       if (supabase) {
         try {
           const { data: { session } } = await supabase.auth.getSession();
           if (session) {
-            const [minRes, actRes] = await Promise.all([
+            const [minRes, actRes, fetchedAttendees] = await Promise.all([
               supabase.from('minutes').select('*').eq('organization_id', orgId).order('date', { ascending: false }),
-              supabase.from('action_items').select('*').eq('organization_id', orgId)
+              supabase.from('action_items').select('*').eq('organization_id', orgId),
+              knownAttendees !== undefined
+                ? Promise.resolve(knownAttendees)
+                : fetchSupabaseAttendeesSafe(supabase, orgId)
             ]);
 
             if (!minRes.error && minRes.data) {
               const rawActions = actRes.data || [];
+              const roster = knownAttendees ?? fetchedAttendees;
               return minRes.data.map((m: any) => {
                 const minuteActions: ActionItem[] = rawActions
                   .filter((a: any) => a.minute_id === m.id)
@@ -205,7 +369,13 @@ export const storageService = {
                     completed: a.status === 'COMPLETED',
                     priority: (a.priority ? a.priority.charAt(0).toUpperCase() + a.priority.slice(1).toLowerCase() : 'Medium') as any,
                     dueDate: a.due_date,
-                    assignedTo: a.assignee ? { id: `att-${a.id}`, name: a.assignee, email: '', avatarUrl: a.assignee_avatar || '' } : undefined,
+                    assignedTo:
+                      a.assignee && String(a.assignee).trim().toLowerCase() !== 'sin asignar'
+                        ? resolveAttendee(
+                            { id: `att-${a.id}`, name: a.assignee, email: '', avatarUrl: a.assignee_avatar || '' },
+                            roster
+                          )
+                        : undefined,
                     sourceMinuteId: a.minute_id,
                     organizationId: a.organization_id
                   }));
@@ -225,7 +395,9 @@ export const storageService = {
                   organizationId: m.organization_id,
                   recordingUrl: m.recording_url,
                   actionItems: minuteActions,
-                  attendees: Array.isArray(m.attendees_list) ? m.attendees_list : []
+                  attendees: Array.isArray(m.attendees_list)
+                    ? m.attendees_list.map((att: Attendee) => resolveAttendee(att, roster) || att)
+                    : []
                 };
               });
             }
@@ -238,7 +410,20 @@ export const storageService = {
 
     const saved = localStorage.getItem('minuteflow_minutes');
     const all: MeetingMinute[] = safeJsonParse<MeetingMinute[]>(saved, INITIAL_MINUTES);
-    return all.filter((m) => (m.organizationId || 'org-redq') === orgId);
+    const localRoster = knownAttendees ?? readLocalAttendees(orgId);
+    return all
+      .filter((m) => (m.organizationId || 'org-redq') === orgId)
+      .map((m) => ({
+        ...m,
+        attendees: Array.isArray(m.attendees)
+          ? m.attendees.map((att) => resolveAttendee(att, localRoster) || att)
+          : [],
+        actionItems: Array.isArray(m.actionItems)
+          ? m.actionItems.map((act) =>
+              act.assignedTo ? { ...act, assignedTo: resolveAttendee(act.assignedTo, localRoster) } : act
+            )
+          : [],
+      }));
   },
 
   saveMinutesLocal(minutes: MeetingMinute[]): void {
@@ -371,26 +556,35 @@ export const storageService = {
   },
 
   // ================= COMPROMISOS / TAREAS =================
-  async getActionItems(orgId: string): Promise<ActionItem[]> {
+  async getActionItems(orgId: string, knownAttendees?: Attendee[]): Promise<ActionItem[]> {
     if (isSupabaseConfigured()) {
       const supabase = getSupabase();
       if (supabase) {
         try {
           const { data: { session } } = await supabase.auth.getSession();
           if (session) {
-            const { data, error } = await supabase
-              .from('action_items')
-              .select('*')
-              .eq('organization_id', orgId);
+            const [actRes, fetchedAttendees] = await Promise.all([
+              supabase.from('action_items').select('*').eq('organization_id', orgId),
+              knownAttendees !== undefined
+                ? Promise.resolve(knownAttendees)
+                : fetchSupabaseAttendeesSafe(supabase, orgId)
+            ]);
 
-            if (!error && data) {
-              return data.map((a: any) => ({
+            if (!actRes.error && actRes.data) {
+              const roster = knownAttendees ?? fetchedAttendees;
+              return actRes.data.map((a: any) => ({
                 id: a.id,
                 text: a.title,
                 completed: a.status === 'COMPLETED',
                 priority: (a.priority ? a.priority.charAt(0).toUpperCase() + a.priority.slice(1).toLowerCase() : 'Medium') as any,
                 dueDate: a.due_date,
-                assignedTo: a.assignee ? { id: `att-${a.id}`, name: a.assignee, email: '', avatarUrl: a.assignee_avatar || '' } : undefined,
+                assignedTo:
+                  a.assignee && String(a.assignee).trim().toLowerCase() !== 'sin asignar'
+                    ? resolveAttendee(
+                        { id: `att-${a.id}`, name: a.assignee, email: '', avatarUrl: a.assignee_avatar || '' },
+                        roster
+                      )
+                    : undefined,
                 sourceMinuteId: a.minute_id,
                 organizationId: a.organization_id
               }));
@@ -405,7 +599,12 @@ export const storageService = {
 
     const saved = localStorage.getItem('minuteflow_action_items');
     const all: ActionItem[] = safeJsonParse<ActionItem[]>(saved, INITIAL_ACTION_ITEMS);
-    return all.filter((a) => (a.organizationId || 'org-redq') === orgId);
+    const localRoster = knownAttendees ?? readLocalAttendees(orgId);
+    return all
+      .filter((a) => (a.organizationId || 'org-redq') === orgId)
+      .map((a) =>
+        a.assignedTo ? { ...a, assignedTo: resolveAttendee(a.assignedTo, localRoster) } : a
+      );
   },
 
   saveActionItemsLocal(items: ActionItem[]): void {
@@ -476,14 +675,7 @@ export const storageService = {
               .eq('organization_id', orgId);
 
             if (!error && data) {
-              return data.map((att: any) => ({
-                id: att.id,
-                name: att.name,
-                email: att.email || '',
-                role: att.role || 'Miembro',
-                avatarUrl: att.avatar_url || '',
-                organizationId: att.organization_id
-              }));
+              return data.map(mapAttendeeRow);
             }
             return [];
           }
@@ -510,16 +702,44 @@ export const storageService = {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) return { success: true };
 
-    return execSupabaseWrite('saveSingleAttendee', () =>
-      supabase.from('attendees').upsert({
-        id: att.id,
-        organization_id: att.organizationId || 'org-redq',
-        name: att.name,
-        email: att.email,
-        role: att.role || 'Miembro',
-        avatar_url: att.avatarUrl || null
-      })
-    );
+    const baseRow = {
+      id: att.id,
+      organization_id: att.organizationId || 'org-redq',
+      name: att.name,
+      email: att.email,
+      role: att.role || 'Miembro',
+      avatar_url: att.avatarUrl || null
+    };
+    const fullRow = {
+      ...baseRow,
+      phone: att.phone?.trim() || null
+    };
+
+    try {
+      const { error } = await supabase.from('attendees').upsert(fullRow);
+      if (!error) return { success: true };
+
+      if (isMissingPhoneColumnError(error)) {
+        console.warn('[Supabase saveSingleAttendee] Columna phone no existe aún en attendees; guardando sin phone.');
+        return execSupabaseWrite('saveSingleAttendee', () =>
+          supabase.from('attendees').upsert(baseRow)
+        );
+      }
+
+      console.error('[Supabase saveSingleAttendee]', error.message);
+      return { success: false, error: error.message };
+    } catch (err: unknown) {
+      const maybeErr = err as { code?: string; message?: string };
+      if (isMissingPhoneColumnError(maybeErr)) {
+        console.warn('[Supabase saveSingleAttendee] Columna phone no existe aún en attendees; guardando sin phone.');
+        return execSupabaseWrite('saveSingleAttendee', () =>
+          supabase.from('attendees').upsert(baseRow)
+        );
+      }
+      const msg = err instanceof Error ? err.message : 'Error de conexión con Supabase';
+      console.error('[Supabase saveSingleAttendee]', msg);
+      return { success: false, error: msg };
+    }
   },
 
   async deleteSingleAttendee(id: string): Promise<StorageMutationResult> {
@@ -651,6 +871,8 @@ export const storageService = {
     }
   },
 
+  subscribeToOrgAlerts,
+
   // ================= SINCRONIZACIÓN CLOUD COMPLETA =================
   async syncAll(orgId: string): Promise<{
     success: boolean;
@@ -662,25 +884,38 @@ export const storageService = {
     directories: DirectoryItem[];
   }> {
     if (!isSupabaseConfigured()) {
+      const attendees = await this.getAttendees(orgId);
       return {
         success: false,
         message: 'Supabase no está configurado. Operando con caché local.',
         organizations: await this.getOrganizations(),
-        minutes: await this.getMinutes(orgId),
-        actionItems: await this.getActionItems(orgId),
-        attendees: await this.getAttendees(orgId),
+        minutes: await this.getMinutes(orgId, attendees),
+        actionItems: await this.getActionItems(orgId, attendees),
+        attendees,
         directories: await this.getDirectories(orgId)
       };
     }
 
     try {
-      const [organizations, minutes, actionItems, attendees, directories] = await Promise.all([
+      const [organizations, rawMinutes, rawActionItems, attendees, directories] = await Promise.all([
         this.getOrganizations(),
-        this.getMinutes(orgId),
-        this.getActionItems(orgId),
+        this.getMinutes(orgId, []),
+        this.getActionItems(orgId, []),
         this.getAttendees(orgId),
         this.getDirectories(orgId)
       ]);
+
+      const minutes = rawMinutes.map((m) => ({
+        ...m,
+        attendees: m.attendees.map((att) => resolveAttendee(att, attendees) || att),
+        actionItems: m.actionItems.map((act) =>
+          act.assignedTo ? { ...act, assignedTo: resolveAttendee(act.assignedTo, attendees) } : act
+        )
+      }));
+
+      const actionItems = rawActionItems.map((act) =>
+        act.assignedTo ? { ...act, assignedTo: resolveAttendee(act.assignedTo, attendees) } : act
+      );
 
       return {
         success: true,
@@ -693,13 +928,14 @@ export const storageService = {
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error de sincronización con Supabase';
+      const attendees = await this.getAttendees(orgId);
       return {
         success: false,
         message: msg,
         organizations: await this.getOrganizations(),
-        minutes: await this.getMinutes(orgId),
-        actionItems: await this.getActionItems(orgId),
-        attendees: await this.getAttendees(orgId),
+        minutes: await this.getMinutes(orgId, attendees),
+        actionItems: await this.getActionItems(orgId, attendees),
+        attendees,
         directories: await this.getDirectories(orgId)
       };
     }

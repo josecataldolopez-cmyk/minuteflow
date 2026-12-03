@@ -45,6 +45,7 @@ export interface Attendee {
   name: string;
   role?: string;
   email: string;
+  phone?: string;
   avatarUrl: string;
   organizationId?: string;
   isCustom?: boolean;
@@ -121,3 +122,20 @@ export interface DirectoryItem {
 }
 
 export type ViewMode = 'dashboard' | 'library' | 'editor' | 'projects' | 'settings';
+
+export type AlertCategory = 'overdue' | 'due_soon_48h' | 'upcoming_session';
+
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+
+export interface AppAlert {
+  id: string;
+  category: AlertCategory;
+  severity: AlertSeverity;
+  title: string;
+  subtitle?: string;
+  dueAt: string;
+  targetType: 'task' | 'minute' | 'schedule';
+  targetId: string;
+  sourceMinuteId?: string;
+  assignee?: Attendee;
+}

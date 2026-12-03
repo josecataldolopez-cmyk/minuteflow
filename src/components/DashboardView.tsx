@@ -1,13 +1,26 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ActionItem,
+  AlertCategory,
+  AppAlert,
+  Attendee,
   MeetingMinute,
   ScheduleItem,
-  ActionItem,
-  ViewMode,
   UserProfile,
-  Attendee
+  ViewMode
 } from '../types';
 import { DashboardCalendar } from './DashboardCalendar';
+import { classifyAlerts, formatAlertRelativeTime } from '../services/alertService';
+import { buildWhatsAppUrl, sendEmailNotification } from '../services/notificationService';
+import {
+  downloadIcsFile,
+  downloadScheduleIcsFile,
+  downloadTaskIcsFile,
+  openGoogleCalendarEvent,
+  openScheduleGoogleCalendarEvent,
+  openTaskGoogleCalendarEvent
+} from '../services/calendarService';
+import { resolveAttendee } from '../services/storageService';
 
 interface DashboardViewProps {
   schedule: ScheduleItem[];
@@ -26,6 +39,9 @@ interface DashboardViewProps {
   onNewMinute: () => void;
   onNavigate: (view: ViewMode) => void;
   userProfile: UserProfile;
+  alerts?: AppAlert[];
+  now?: Date;
+  onDismissAlert?: (alertId: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -39,14 +55,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenExport,
   onNewMinute,
   onNavigate,
-  userProfile
+  userProfile,
+  alerts,
+  now,
+  onDismissAlert
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'calendar'>('overview');
+  const [alertFilter, setAlertFilter] = useState<'all' | AlertCategory>('all');
   const [newActionText, setNewActionText] = useState('');
   const [newActionDueDate, setNewActionDueDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [newActionPriority, setNewActionPriority] = useState<'Low' | 'Medium' | 'High'>('High');
   const [newActionAssigneeId, setNewActionAssigneeId] = useState<string>(allAttendees[0]?.id || '');
   const [isAddingAction, setIsAddingAction] = useState(false);
+  const [alertNotifyState, setAlertNotifyState] = useState<{
+    alertId: string;
+    message: string;
+    mailtoUrl?: string;
+    isError?: boolean;
+  } | null>(null);
+
+  const liveAlerts = useMemo(
+    () =>
+      alerts ??
+      classifyAlerts({
+        actionItems,
+        minutes: recentMinutes,
+        schedule,
+        allAttendees,
+        now
+      }),
+    [alerts, actionItems, recentMinutes, schedule, allAttendees, now]
+  );
+
+  const overdueCount = useMemo(
+    () => liveAlerts.filter((a) => a.category === 'overdue').length,
+    [liveAlerts]
+  );
+  const dueSoonCount = useMemo(
+    () => liveAlerts.filter((a) => a.category === 'due_soon_48h').length,
+    [liveAlerts]
+  );
+  const upcomingCount = useMemo(
+    () => liveAlerts.filter((a) => a.category === 'upcoming_session').length,
+    [liveAlerts]
+  );
+
+  const filteredAlerts = useMemo(
+    () =>
+      alertFilter === 'all'
+        ? liveAlerts
+        : liveAlerts.filter((a) => a.category === alertFilter),
+    [liveAlerts, alertFilter]
+  );
 
   const handleActionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,6 +201,357 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Tab 1: Resumen Ejecutivo (Bento Grid) */}
         {activeTab === 'overview' && (
           <div className="space-y-6 animate-in fade-in">
+            {/* Real-Time Alerts Panel */}
+            <section
+              aria-label="Alertas en Tiempo Real"
+              className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm space-y-4"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <span className="material-symbols-outlined text-rose-600 text-[21px]" aria-hidden="true">
+                      notifications_active
+                    </span>
+                    <span>Alertas en Tiempo Real</span>
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                      {overdueCount} vencidas
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                      {dueSoonCount} por vencer (48h)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {upcomingCount} próximas sesiones
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: 'all', label: 'Todas' },
+                      { id: 'overdue', label: 'Vencidas' },
+                      { id: 'due_soon_48h', label: '48h' },
+                      { id: 'upcoming_session', label: 'Sesiones' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAlertFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        alertFilter === tab.id
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredAlerts.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-4 text-xs text-emerald-800 flex items-center gap-2.5">
+                  <span className="material-symbols-outlined text-emerald-600 text-[20px]" aria-hidden="true">
+                    verified
+                  </span>
+                  <span>
+                    No hay alertas activas en esta categoría. Todo está al día: sin tareas vencidas ni vencimientos en las próximas 48 horas.
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredAlerts.map((alert) => {
+                    const targetMinuteId =
+                      alert.sourceMinuteId || (alert.targetType === 'minute' ? alert.targetId : '');
+                    const targetMinute = targetMinuteId
+                      ? recentMinutes.find((m) => m.id === targetMinuteId)
+                      : undefined;
+                    const cardTheme =
+                      alert.severity === 'critical'
+                        ? 'border-rose-200 bg-rose-50/40'
+                        : alert.severity === 'warning'
+                          ? 'border-amber-200 bg-amber-50/40'
+                          : 'border-indigo-200 bg-indigo-50/35';
+                    const badgeTheme =
+                      alert.severity === 'critical'
+                        ? 'bg-rose-100 text-rose-800'
+                        : alert.severity === 'warning'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-indigo-100 text-indigo-800';
+                    const categoryLabel =
+                      alert.category === 'overdue'
+                        ? 'Vencida'
+                        : alert.category === 'due_soon_48h'
+                          ? 'Por vencer (48h)'
+                          : 'Próxima sesión';
+
+                    return (
+                      <div
+                        key={alert.id}
+                        className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${cardTheme}`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeTheme}`}>
+                              {categoryLabel}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-slate-600">
+                                {formatAlertRelativeTime(alert.dueAt, alert.category, now)}
+                              </span>
+                              {onDismissAlert && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDismissAlert(alert.id)}
+                                  aria-label={`Descartar alerta ${alert.title}`}
+                                  title="Descartar alerta"
+                                  className="text-slate-400 hover:text-rose-600 p-0.5 rounded-md cursor-pointer"
+                                >
+                                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                                    close
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <h3 className="text-xs font-bold text-slate-900 line-clamp-2">{alert.title}</h3>
+
+                          {(alert.subtitle?.trim() || alert.assignee?.name?.trim()) && (
+                            <p className="text-[11px] text-slate-600 truncate">
+                              {[
+                                alert.subtitle?.trim(),
+                                alert.assignee?.name?.trim() &&
+                                alert.assignee.name.trim() !== alert.subtitle?.trim()
+                                  ? alert.assignee.name.trim()
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/60">
+                          {alert.targetType === 'task' && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleActionItem(alert.targetId)}
+                              className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer flex items-center gap-1 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                                check_circle
+                              </span>
+                              <span>Completar</span>
+                            </button>
+                          )}
+                          {targetMinute && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectMinute(targetMinute)}
+                              className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 cursor-pointer flex items-center gap-1 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                                description
+                              </span>
+                              <span>Abrir acta</span>
+                            </button>
+                          )}
+                          {alert.targetType === 'schedule' && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('calendar')}
+                              className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 cursor-pointer flex items-center gap-1 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                                calendar_month
+                              </span>
+                              <span>Ver calendario</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            aria-label={`Notificar por correo: ${alert.title}`}
+                            title="Notificar por correo"
+                            onClick={async () => {
+                              const resolvedAssignee = resolveAttendee(alert.assignee, allAttendees);
+                              const minuteRecipients = targetMinute
+                                ? targetMinute.attendees
+                                    .map((a) => resolveAttendee(a, allAttendees)?.email?.trim() || a.email?.trim())
+                                    .filter((e): e is string => Boolean(e && e.includes('@')))
+                                : [];
+                              const to = Array.from(
+                                new Set(
+                                  [
+                                    resolvedAssignee?.email?.trim(),
+                                    ...minuteRecipients,
+                                    ...(minuteRecipients.length === 0 && !resolvedAssignee?.email?.trim()
+                                      ? [userProfile.email?.trim()]
+                                      : []),
+                                  ].filter((e): e is string => Boolean(e && e.includes('@')))
+                                )
+                              );
+                              if (to.length === 0) {
+                                setAlertNotifyState({
+                                  alertId: alert.id,
+                                  message: 'No hay correo de destinatario disponible.',
+                                  isError: true,
+                                });
+                                return;
+                              }
+                              const orgName = userProfile.organizationName || 'PactaCloud';
+                              const res = await sendEmailNotification({
+                                to,
+                                subject: `[Alerta PactaCloud] ${alert.title}`,
+                                text: [
+                                  `Organización: ${orgName}`,
+                                  `Alerta: ${categoryLabel} — ${alert.title}`,
+                                  alert.subtitle ? `Detalle: ${alert.subtitle}` : '',
+                                  resolvedAssignee?.name ? `Responsable: ${resolvedAssignee.name}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n'),
+                                organizationName: orgName,
+                              });
+                              if (res.ok && res.mode === 'mailto' && res.mailtoUrl) {
+                                window.open(res.mailtoUrl, '_self');
+                                setAlertNotifyState({
+                                  alertId: alert.id,
+                                  message: 'Enlace mailto: listo para enviar.',
+                                  mailtoUrl: res.mailtoUrl,
+                                });
+                              } else if (res.ok) {
+                                setAlertNotifyState({
+                                  alertId: alert.id,
+                                  message: `Correo enviado a ${to.join(', ')}.`,
+                                });
+                              } else {
+                                setAlertNotifyState({
+                                  alertId: alert.id,
+                                  message: res.error || 'Error al enviar correo.',
+                                  isError: true,
+                                });
+                              }
+                            }}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 cursor-pointer flex items-center gap-1 transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">mail</span>
+                            <span>Correo</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`Avisar por WhatsApp: ${alert.title}`}
+                            title="Avisar por WhatsApp"
+                            onClick={() => {
+                              const resolvedAssignee = resolveAttendee(alert.assignee, allAttendees);
+                              const orgName = userProfile.organizationName || 'PactaCloud';
+                              const msg = `📋 Alerta ${orgName} (${categoryLabel}): ${alert.title}${
+                                resolvedAssignee?.name ? ` — Responsable: ${resolvedAssignee.name}` : ''
+                              }`;
+                              const waUrl = buildWhatsAppUrl({
+                                phone: resolvedAssignee?.phone,
+                                message: msg,
+                              });
+                              window.open(waUrl, '_blank', 'noopener,noreferrer');
+                            }}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-pointer flex items-center gap-1 transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">chat</span>
+                            <span>WhatsApp</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`Agendar en Google Calendar: ${alert.title}`}
+                            title="Agendar en Google Calendar"
+                            onClick={() => {
+                              const orgName = userProfile.organizationName || 'PactaCloud';
+                              if (alert.targetType === 'task') {
+                                const task = actionItems.find((a) => a.id === alert.targetId);
+                                if (task) {
+                                  openTaskGoogleCalendarEvent(task, orgName);
+                                  return;
+                                }
+                              }
+                              if (alert.targetType === 'schedule') {
+                                const sch = schedule.find((s) => s.id === alert.targetId);
+                                if (sch) {
+                                  openScheduleGoogleCalendarEvent(sch, orgName);
+                                  return;
+                                }
+                              }
+                              if (targetMinute) {
+                                openGoogleCalendarEvent(targetMinute, orgName);
+                              }
+                            }}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-white hover:bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer flex items-center gap-1 transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">event</span>
+                            <span>Google Calendar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`Descargar archivo .ics: ${alert.title}`}
+                            title="Descargar archivo .ics"
+                            onClick={() => {
+                              const orgName = userProfile.organizationName || 'PactaCloud';
+                              if (alert.targetType === 'task') {
+                                const task = actionItems.find((a) => a.id === alert.targetId);
+                                if (task) {
+                                  downloadTaskIcsFile(task, orgName);
+                                  return;
+                                }
+                              }
+                              if (alert.targetType === 'schedule') {
+                                const sch = schedule.find((s) => s.id === alert.targetId);
+                                if (sch) {
+                                  downloadScheduleIcsFile(sch, orgName);
+                                  return;
+                                }
+                              }
+                              if (targetMinute) {
+                                downloadIcsFile(targetMinute, orgName);
+                              }
+                            }}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 cursor-pointer flex items-center gap-1 transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
+                            <span>.ics</span>
+                          </button>
+                        </div>
+
+                        {alertNotifyState?.alertId === alert.id && (
+                          <div
+                            className={`text-[11px] px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+                              alertNotifyState.isError
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            <span>{alertNotifyState.message}</span>
+                            {alertNotifyState.mailtoUrl && (
+                              <a
+                                href={alertNotifyState.mailtoUrl}
+                                className="font-bold text-indigo-700 underline shrink-0"
+                              >
+                                Abrir correo (mailto:)
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
             {/* Bento Grid */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 auto-rows-min">
               {/* Upcoming Schedule (Span 8) */}
@@ -255,7 +666,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <select
                           id="quick-action-priority"
                           value={newActionPriority}
-                          onChange={(e) => setNewActionPriority(e.target.value as any)}
+                          onChange={(e) => setNewActionPriority(e.target.value as 'Low' | 'Medium' | 'High')}
                           className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 outline-none focus:border-indigo-600 font-medium cursor-pointer"
                         >
                           <option value="High">🔴 Alta</option>
@@ -325,12 +736,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               </span>
                             )}
                             {action.assignedTo && (
-                              <img
-                                src={action.assignedTo.avatarUrl}
-                                alt={action.assignedTo.name}
-                                title={action.assignedTo.name}
-                                className="w-4 h-4 rounded-full object-cover border border-slate-200"
-                              />
+                              action.assignedTo.avatarUrl?.trim() ? (
+                                <img
+                                  src={action.assignedTo.avatarUrl}
+                                  alt={action.assignedTo.name}
+                                  title={action.assignedTo.name}
+                                  className="w-4 h-4 rounded-full object-cover border border-slate-200"
+                                />
+                              ) : (
+                                <div
+                                  title={action.assignedTo.name}
+                                  className="w-4 h-4 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-bold flex items-center justify-center border border-indigo-200"
+                                >
+                                  {action.assignedTo.name?.trim()?.charAt(0).toUpperCase() || '?'}
+                                </div>
+                              )
                             )}
                           </div>
                         </div>
@@ -418,15 +838,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                       <div className="pl-2 pt-3 border-t border-slate-100 flex items-center justify-between mt-auto">
                         <div className="flex -space-x-2 overflow-hidden">
-                          {minute.attendees.map((att) => (
-                            <img
-                              key={att.id}
-                              src={att.avatarUrl}
-                              alt={att.name}
-                              title={att.name}
-                              className="w-7 h-7 rounded-full border-2 border-white object-cover"
-                            />
-                          ))}
+                          {minute.attendees.map((att) =>
+                            att.avatarUrl?.trim() ? (
+                              <img
+                                key={att.id}
+                                src={att.avatarUrl}
+                                alt={att.name}
+                                title={att.name}
+                                className="w-7 h-7 rounded-full border-2 border-white object-cover"
+                              />
+                            ) : (
+                              <div
+                                key={att.id}
+                                title={att.name}
+                                className="w-7 h-7 rounded-full border-2 border-white bg-indigo-100 text-indigo-700 text-[10px] font-bold flex items-center justify-center"
+                              >
+                                {att.name?.trim()?.charAt(0).toUpperCase() || '?'}
+                              </div>
+                            )
+                          )}
                         </div>
                         <button
                           onClick={(e) => {

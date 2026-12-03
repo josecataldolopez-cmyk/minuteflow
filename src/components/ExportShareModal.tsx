@@ -15,6 +15,11 @@ import {
   openGoogleCalendarEvent,
   downloadIcsFile
 } from '../services/calendarService';
+import {
+  sendEmailNotification,
+  buildWhatsAppUrl,
+  normalizeWhatsAppPhone
+} from '../services/notificationService';
 import { exportMinuteToPdf } from '../services/pdfExportService';
 
 interface ExportShareModalProps {
@@ -40,6 +45,7 @@ export const ExportShareModal: React.FC<ExportShareModalProps> = ({
   const [previewTab, setPreviewTab] = useState<'whatsapp' | 'email'>('whatsapp');
   const [isExporting, setIsExporting] = useState(false);
   const [exportResult, setExportResult] = useState<{ success: boolean; message: string; fileUrl?: string } | null>(null);
+  const [mailtoFallbackUrl, setMailtoFallbackUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Subfolder management in Google Drive
@@ -138,12 +144,66 @@ export const ExportShareModal: React.FC<ExportShareModalProps> = ({
       openGoogleCalendarEvent(minute, orgName);
       onExportSuccess('Google Calendar');
       onClose();
+    } else if (selectedChannel === 'whatsapp') {
+      const targetPhone = minute.attendees.find((a) => normalizeWhatsAppPhone(a.phone))?.phone;
+      const waUrl = buildWhatsAppUrl({ phone: targetPhone, message: whatsappMessage });
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      setIsExporting(false);
+      setMailtoFallbackUrl(null);
+      setExportResult({
+        success: true,
+        message: 'WhatsApp abierto con el mensaje pre-redactado del acta.',
+      });
+      onExportSuccess('WhatsApp Business');
     } else {
-      setTimeout(() => {
+      const recipientEmails = Array.from(
+        new Set(
+          (minute.attendees || [])
+            .map((a) => a.email?.trim())
+            .filter((email): email is string => Boolean(email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+        )
+      );
+
+      if (recipientEmails.length === 0) {
         setIsExporting(false);
-        onExportSuccess(selectedChannel === 'whatsapp' ? 'WhatsApp Business' : 'Correo Institucional');
-        onClose();
-      }, 700);
+        setMailtoFallbackUrl(null);
+        setExportResult({
+          success: false,
+          message: 'No hay asistentes con correo electrónico válido en esta acta.',
+        });
+        return;
+      }
+
+      const res = await sendEmailNotification({
+        to: recipientEmails,
+        subject: emailSubject,
+        text: emailBody,
+        organizationName: orgName,
+      });
+      setIsExporting(false);
+
+      if (res.ok && res.mode === 'mailto' && res.mailtoUrl) {
+        setMailtoFallbackUrl(res.mailtoUrl);
+        window.open(res.mailtoUrl, '_self');
+        setExportResult({
+          success: true,
+          message: 'Servidor sin credenciales SMTP/Resend: se preparó el envío mediante tu cliente de correo local.',
+        });
+        onExportSuccess('Correo Institucional');
+      } else if (res.ok) {
+        setMailtoFallbackUrl(null);
+        setExportResult({
+          success: true,
+          message: `Notificación enviada por correo a ${res.recipientsCount ?? recipientEmails.length} destinatario(s).`,
+        });
+        onExportSuccess('Correo Institucional');
+      } else {
+        setMailtoFallbackUrl(null);
+        setExportResult({
+          success: false,
+          message: res.error || 'No se pudo enviar la notificación por correo.',
+        });
+      }
     }
   };
 
@@ -687,6 +747,27 @@ Dirección de ${orgName}`;
                 <div className="flex-1 bg-white p-3.5 rounded-xl border border-slate-200 text-xs font-mono whitespace-pre-wrap overflow-y-auto custom-scrollbar text-slate-800 leading-relaxed max-h-[260px]">
                   {previewTab === 'whatsapp' ? whatsappMessage : `${emailSubject}\n\n${emailBody}`}
                 </div>
+
+                {exportResult && (
+                  <div
+                    className={`mt-3 p-3 rounded-xl border space-y-1.5 ${
+                      exportResult.success ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'
+                    }`}
+                  >
+                    <p className={`text-xs font-bold ${exportResult.success ? 'text-emerald-800' : 'text-rose-800'}`}>
+                      {exportResult.message}
+                    </p>
+                    {mailtoFallbackUrl && (
+                      <a
+                        href={mailtoFallbackUrl}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-900 underline"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">mail</span>
+                        <span>Abrir cliente de correo (mailto:)</span>
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

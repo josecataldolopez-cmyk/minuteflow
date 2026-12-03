@@ -13,10 +13,18 @@ const SettingsView = lazy(() => import('./components/SettingsView').then((m) => 
 const PrivacyPolicyModal = lazy(() => import('./components/PrivacyPolicyModal').then((m) => ({ default: m.PrivacyPolicyModal })));
 const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
 const InstitutionOnboardingModal = lazy(() => import('./components/InstitutionOnboardingModal').then((m) => ({ default: m.InstitutionOnboardingModal })));
-import { storageService } from './services/storageService';
+import { storageService, resolveAttendee } from './services/storageService';
 import { getSupabase, isSupabaseConfigured } from './services/supabaseClient';
 import { openGoogleCalendarEvent, downloadIcsFile } from './services/calendarService';
 import { clearOAuthSession } from './services/googleDriveOAuthService';
+import {
+  classifyAlerts,
+  dismissAlert,
+  getDismissedAlertIds,
+  getReadAlertIds,
+  markAlertRead,
+  markAllAlertsRead
+} from './services/alertService';
 import {
   MeetingMinute,
   ViewMode,
@@ -25,7 +33,8 @@ import {
   UserProfile,
   DirectoryItem,
   Organization,
-  UserRole
+  UserRole,
+  AppAlert
 } from './types';
 import {
   INITIAL_MINUTES,
@@ -409,10 +418,67 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportTargetMinute, setExportTargetMinute] = useState<MeetingMinute | null>(null);
 
-  // Search & Status
+  // Search, Status, Live Clock & Alerts State
   const [searchQuery, setSearchQuery] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [readAlertIds, setReadAlertIds] = useState<Set<string>>(() => getReadAlertIds(currentOrgId));
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Set<string>>(() =>
+    getDismissedAlertIds(currentOrgId)
+  );
+
+  // Live 60s clock for real-time alert classification boundaries
+  useEffect(() => {
+    const intervalId = setInterval(() => {
+      setNow(new Date());
+    }, 60_000);
+    return () => clearInterval(intervalId);
+  }, []);
+
+  // Reload org-scoped read/dismissed alert state when switching organization
+  useEffect(() => {
+    setReadAlertIds(getReadAlertIds(currentOrgId));
+    setDismissedAlertIds(getDismissedAlertIds(currentOrgId));
+  }, [currentOrgId]);
+
+  // Org-scoped Supabase Realtime subscription for minutes and action_items
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !isAuthenticated || isDemoMode || !currentOrgId) {
+      return;
+    }
+
+    let cancelled = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsubscribe = storageService.subscribeToOrgAlerts(currentOrgId, () => {
+      if (cancelled) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          const syncResult = await storageService.syncAll(currentOrgId);
+          if (!cancelled && syncResult.success) {
+            if (syncResult.organizations.length > 0) {
+              setOrganizations(syncResult.organizations);
+            }
+            setMinutes(syncResult.minutes);
+            setActionItems(syncResult.actionItems);
+            setAllAttendees(syncResult.attendees);
+            setDirectories(syncResult.directories);
+          }
+        } catch {
+          // Silencioso en modo offline o error transitorio
+        }
+      }, 400);
+    });
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [isAuthenticated, isDemoMode, currentOrgId]);
 
   // Persist data on change (LocalStorage only; Supabase uses granular mutations)
   useEffect(() => {
@@ -537,6 +603,43 @@ export default function App() {
   const scopedSchedule = useMemo(() => {
     return schedule.filter((s) => (s.organizationId || 'org-redq') === currentOrgId);
   }, [schedule, currentOrgId]);
+
+  const resolvedActionItems = useMemo(() => {
+    return scopedActionItems.map((item) =>
+      item.assignedTo
+        ? { ...item, assignedTo: resolveAttendee(item.assignedTo, scopedAttendees) }
+        : item
+    );
+  }, [scopedActionItems, scopedAttendees]);
+
+  const resolvedMinutes = useMemo(() => {
+    return scopedMinutes.map((minute) => ({
+      ...minute,
+      attendees: minute.attendees.map((att) => resolveAttendee(att, scopedAttendees) || att),
+      actionItems: minute.actionItems.map((item) =>
+        item.assignedTo
+          ? { ...item, assignedTo: resolveAttendee(item.assignedTo, scopedAttendees) }
+          : item
+      ),
+    }));
+  }, [scopedMinutes, scopedAttendees]);
+
+  const allOrgAlerts = useMemo(
+    () =>
+      classifyAlerts({
+        actionItems: resolvedActionItems,
+        minutes: resolvedMinutes,
+        schedule: scopedSchedule,
+        allAttendees: scopedAttendees,
+        now,
+      }),
+    [resolvedActionItems, resolvedMinutes, scopedSchedule, scopedAttendees, now]
+  );
+
+  const visibleAlerts = useMemo(
+    () => allOrgAlerts.filter((a) => !dismissedAlertIds.has(a.id)),
+    [allOrgAlerts, dismissedAlertIds]
+  );
 
   // Directory / Folder Operations (Scoped to current organization)
   const handleCreateDirectory = (name: string, icon: string = 'folder') => {
@@ -866,8 +969,36 @@ export default function App() {
     setCurrentView('editor');
   };
 
-  const handleCloudSync = async (orgId: string = currentOrgId) => {
-    setIsSyncing(true);
+  const handleMarkAlertRead = (alertId: string) => {
+    setReadAlertIds(markAlertRead(alertId, currentOrgId));
+  };
+
+  const handleMarkAllAlertsRead = () => {
+    setReadAlertIds(markAllAlertsRead(visibleAlerts.map((a) => a.id), currentOrgId));
+  };
+
+  const handleDismissAlert = (alertId: string) => {
+    setDismissedAlertIds(dismissAlert(alertId, currentOrgId));
+  };
+
+  const handleSelectAlert = (alert: AppAlert) => {
+    handleMarkAlertRead(alert.id);
+    const minuteId = alert.sourceMinuteId || (alert.targetType === 'minute' ? alert.targetId : '');
+    if (minuteId) {
+      const targetMinute = resolvedMinutes.find((m) => m.id === minuteId);
+      if (targetMinute) {
+        handleSelectMinute(targetMinute);
+        return;
+      }
+    }
+    setCurrentView('dashboard');
+  };
+
+  const handleCloudSync = async (
+    orgId: string = currentOrgId,
+    options: { silent?: boolean } = {}
+  ) => {
+    if (!options.silent) setIsSyncing(true);
     try {
       const syncResult = await storageService.syncAll(orgId);
       if (syncResult.success) {
@@ -880,11 +1011,15 @@ export default function App() {
         setDirectories(syncResult.directories);
         setSchedule([]);
       }
-      showToast(syncResult.message);
+      if (!options.silent) {
+        showToast(syncResult.message);
+      }
     } catch {
-      showToast('No se pudo completar la sincronización con Supabase');
+      if (!options.silent) {
+        showToast('No se pudo completar la sincronización con Supabase');
+      }
     } finally {
-      setIsSyncing(false);
+      if (!options.silent) setIsSyncing(false);
     }
   };
 
@@ -992,7 +1127,7 @@ export default function App() {
         <TopAppBar
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          minutes={scopedMinutes}
+          minutes={resolvedMinutes}
           onSelectMinute={handleSelectMinute}
           currentView={currentView}
           onNavigate={(v) => setCurrentView(v)}
@@ -1004,6 +1139,13 @@ export default function App() {
           isAuthenticated={isAuthenticated}
           onOpenAuthModal={() => setIsAuthModalOpen(true)}
           onSignOut={handleSignOut}
+          alerts={visibleAlerts}
+          readAlertIds={readAlertIds}
+          onSelectAlert={handleSelectAlert}
+          onMarkAlertRead={handleMarkAlertRead}
+          onMarkAllAlertsRead={handleMarkAllAlertsRead}
+          onDismissAlert={handleDismissAlert}
+          now={now}
         />
 
         {/* Dynamic Views (Strictly scoped by organization) */}
@@ -1020,8 +1162,8 @@ export default function App() {
             {currentView === 'dashboard' && (
               <DashboardView
                 schedule={scopedSchedule}
-                actionItems={scopedActionItems}
-                recentMinutes={scopedMinutes}
+                actionItems={resolvedActionItems}
+                recentMinutes={resolvedMinutes}
                 allAttendees={scopedAttendees}
                 onToggleActionItem={handleToggleActionItem}
                 onAddActionItem={handleAddActionItem}
@@ -1030,12 +1172,15 @@ export default function App() {
                 onNewMinute={handleNewMinute}
                 onNavigate={(v) => setCurrentView(v)}
                 userProfile={userProfile}
+                alerts={visibleAlerts}
+                now={now}
+                onDismissAlert={handleDismissAlert}
               />
             )}
 
             {currentView === 'library' && (
               <LibraryView
-                minutes={scopedMinutes}
+                minutes={resolvedMinutes}
                 directories={scopedDirectories}
                 onSelectMinute={handleSelectMinute}
                 onOpenExport={handleOpenExport}
